@@ -18,3 +18,27 @@ ReadFloatBuffer PROTO,
     pBuffer:PTR BYTE,
     expectedBytes:DWORD,
     pActualBytes:PTR DWORD
+
+; Clamps every element of a REAL4 vector to max(v, 0) in place.
+ReluInPlace PROTO,
+    pVec:PTR REAL4,
+    count:DWORD
+
+; y = W*x + b. W is outDim x inDim, row-major (row i = weights for output
+; neuron i). pOutput must not alias pInput.
+GemvForward PROTO,
+    pWeights:PTR REAL4,
+    pInput:PTR REAL4,
+    pBias:PTR REAL4,
+    pOutput:PTR REAL4,
+    inDim:DWORD,
+    outDim:DWORD
+
+; 2x2 max pooling, stride 2, single channel. pIn is inH x inW (inH is
+; implied: outH*2), row-major; pOut is outH x outW.
+MaxPool2x2 PROTO,
+    pIn:PTR REAL4,
+    inW:DWORD,
+    pOut:PTR REAL4,
+    outH:DWORD,
+    outW:DWORD
