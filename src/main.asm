@@ -16,6 +16,9 @@
 INCLUDE Irvine32.inc
 INCLUDE common.inc
 
+.586                    ; RDTSC needs Pentium mode; Irvine32.inc alone
+                         ; leaves the processor level too low for it
+
 main EQU start@0
 
 ; ---- byte offsets of each layer's weights/bias inside the blob ----
@@ -48,7 +51,30 @@ bestVal     REAL4 0.0
 
 loadOk      DWORD ?
 
+; ---- RDTSC benchmarking: capture start/end around each stage, keep only
+; the low 32 bits of the 64-bit delta (still a proper 64-bit subtract, so
+; a wraparound mid-stage is handled correctly; the high dword is dropped
+; because every stage here finishes in far fewer than 2^32 cycles -- would
+; need to switch to 64-bit accumulation if that stopped being true) ----
+startLo     DWORD ?
+startHi     DWORD ?
+cycleC1     DWORD ?
+cycleS2     DWORD ?
+cycleC3     DWORD ?
+cycleS4     DWORD ?
+cycleFC5    DWORD ?
+cycleFC6    DWORD ?
+
+msgC1       BYTE "C1  (conv 1->6)    : ", 0
+msgS2       BYTE "S2  (pool)         : ", 0
+msgC3       BYTE "C3  (conv 6->16)   : ", 0
+msgS4       BYTE "S4  (pool)         : ", 0
+msgFC5      BYTE "FC5 (gemv+relu)    : ", 0
+msgFC6      BYTE "FC6 (gemv)         : ", 0
+msgCycles   BYTE " cycles", 0dh, 0ah, 0
+
 outName     BYTE "data\pipeline_result.bin", 0
+benchName   BYTE "data\benchmark_result.bin", 0
 outHandle   DWORD ?
 written     DWORD ?
 
@@ -61,10 +87,20 @@ main PROC
     je  pipeline_abort
 
     ; ---- C1: 1x32x32 -> 6x28x28 ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     INVOKE Conv2DBiasRelu, ADDR image, 1, 32, 32, \
         OFFSET blob + C1W_OFS, OFFSET blob + C1B_OFS, 5, ADDR c1out, 6
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleC1, eax
 
     ; ---- S2: 6x28x28 -> 6x14x14 (pool each of the 6 channels) ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     mov edi, 0
 s2_loop:
     cmp edi, 6
@@ -83,12 +119,26 @@ s2_loop:
     inc edi
     jmp s2_loop
 s2_done:
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleS2, eax
 
     ; ---- C3: 6x14x14 -> 16x10x10 ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     INVOKE Conv2DBiasRelu, ADDR s2out, 6, 14, 14, \
         OFFSET blob + C3W_OFS, OFFSET blob + C3B_OFS, 5, ADDR c3out, 16
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleC3, eax
 
     ; ---- S4: 16x10x10 -> 16x5x5 ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     mov edi, 0
 s4_loop:
     cmp edi, 16
@@ -107,15 +157,33 @@ s4_loop:
     inc edi
     jmp s4_loop
 s4_done:
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleS4, eax
 
     ; ---- FC5: 400 -> 120, ReLU (s4out is already a flat 400-float vector) ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     INVOKE GemvForward, OFFSET blob + FC5W_OFS, ADDR s4out, \
         OFFSET blob + FC5B_OFS, ADDR fc5out, 400, 120
     INVOKE ReluInPlace, ADDR fc5out, 120
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleFC5, eax
 
     ; ---- FC6: 120 -> 10, no ReLU (raw class scores) ----
+    rdtsc
+    mov startLo, eax
+    mov startHi, edx
     INVOKE GemvForward, OFFSET blob + FC6W_OFS, ADDR fc5out, \
         OFFSET blob + FC6B_OFS, ADDR fc6out, 120, 10
+    rdtsc
+    sub eax, startLo
+    sbb edx, startHi
+    mov cycleFC6, eax
 
     ; ---- argmax over fc6out[0..9] ----
     mov ebx, 0                       ; bestIdx
@@ -148,6 +216,61 @@ argmax_done:
     INVOKE WriteFile, outHandle, ADDR bestIdx, 4, ADDR written, NULL
     INVOKE WriteFile, outHandle, ADDR bestVal, 4, ADDR written, NULL
     INVOKE WriteFile, outHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
+    INVOKE CloseHandle, outHandle
+
+    ; ---- print the per-layer cycle table (visible from a real terminal;
+    ; see io_test.asm's notes on WriteConsoleA under redirection) ----
+    mov edx, OFFSET msgC1
+    call WriteString
+    mov eax, cycleC1
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgS2
+    call WriteString
+    mov eax, cycleS2
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgC3
+    call WriteString
+    mov eax, cycleC3
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgS4
+    call WriteString
+    mov eax, cycleS4
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgFC5
+    call WriteString
+    mov eax, cycleFC5
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgFC6
+    call WriteString
+    mov eax, cycleFC6
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    ; ---- also write the 6 cycle counts to a file for automated checking ----
+    INVOKE CreateFileA, ADDR benchName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
+    mov outHandle, eax
+    INVOKE WriteFile, outHandle, ADDR cycleC1, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleS2, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleC3, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleS4, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleFC5, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleFC6, 4, ADDR written, NULL
     INVOKE CloseHandle, outHandle
 
 pipeline_abort:
