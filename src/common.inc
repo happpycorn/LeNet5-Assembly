@@ -42,3 +42,20 @@ MaxPool2x2 PROTO,
     pOut:PTR REAL4,
     outH:DWORD,
     outW:DWORD
+
+; "Valid" 2D convolution (no padding, stride 1) + bias + ReLU, fused.
+; pInput: inChannels x inH x inW, channel-major.
+; pWeights: outChannels x inChannels x kSize x kSize.
+; pBias: outChannels. pOutput: outChannels x outH x outW, where
+; outH = inH-kSize+1, outW = inW-kSize+1. Dense channel connections
+; (every output channel sees every input channel).
+Conv2DBiasRelu PROTO,
+    pInput:PTR REAL4,
+    inChannels:DWORD,
+    inH:DWORD,
+    inW:DWORD,
+    pWeights:PTR REAL4,
+    pBias:PTR REAL4,
+    kSize:DWORD,
+    pOutput:PTR REAL4,
+    outChannels:DWORD
