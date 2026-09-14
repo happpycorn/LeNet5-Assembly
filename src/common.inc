@@ -59,3 +59,11 @@ Conv2DBiasRelu PROTO,
     kSize:DWORD,
     pOutput:PTR REAL4,
     outChannels:DWORD
+
+; Renders a rows x cols REAL4 grayscale image as ASCII art into pOutBuf
+; (must be sized rows*(cols+1)+1 bytes). Palette: @ # * . bright to dark.
+RenderAscii PROTO,
+    pImage:PTR REAL4,
+    rows:DWORD,
+    cols:DWORD,
+    pOutBuf:PTR BYTE
