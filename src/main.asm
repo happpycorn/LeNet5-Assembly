@@ -2,16 +2,21 @@
 ;   C1 (conv 1->6, 5x5) -> S2 (pool) -> C3 (conv 6->16, 5x5) -> S4 (pool)
 ;   -> FC5 (400->120, ReLU) -> FC6 (120->10) -> argmax
 ;
-; No real trained weights yet -- data\dummy_weights.bin is a deterministic
-; stand-in (see the PowerShell one-liner that generated it) with every
-; layer's weights set to a small uniform constant EXCEPT FC6's weight row
-; for output class 3, which is boosted. With a uniform all-1.0 input image,
-; that makes the entire network's output hand-computable in advance:
-; every class should score 18.0 except class 3, which should score 90.0 --
-; so this isn't just "does it crash", the expected numbers are known.
-; This buys real end-to-end verification of the pipeline wiring (layer
-; order, buffer sizes, channel counts all matching up) before real
-; weights.bin/golden_outputs exist. See FinalProject_Plan.md and HAP-95.
+; Loads the trained weights (data\weights.bin) and the 10 MNIST test images
+; + labels exported by export_bin.py, runs every image through the network,
+; and prints label vs. prediction for each one.
+;
+; Output files:
+;   data\asm_layers.bin      every layer's output for every image, in the
+;                            same order as golden_i.bin (c1,s2,c3,s4,fc5,fc6
+;                            = 8010 floats per image, 10 images back to back).
+;                            compare_golden.ps1 checks it against golden_*.bin.
+;   data\pipeline_result.bin the 10 predicted classes (DWORD each)
+;   data\benchmark_result.bin per-layer cycle counts of the LAST image
+;
+; The C1/S2/C3/S4/FC5/FC6 buffers below are declared back to back in that
+; order, matching the golden layout, but they are still written one by one
+; so the file format does not depend on the assembler's data layout.
 
 INCLUDE Irvine32.inc
 INCLUDE common.inc
@@ -32,12 +37,22 @@ FC6W_OFS EQU 202768    ; +120 floats
 FC6B_OFS EQU 207568    ; +1200 floats
 BLOB_BYTES EQU 207608  ; +10 floats
 
-.data
-weightsFile BYTE "data\dummy_weights.bin", 0
-blob        REAL4 51902 DUP(?)         ; whole weights+biases blob
-blobBytes   DWORD ?
+NUM_IMAGES EQU 10
+IMG_BYTES  EQU 1024*4   ; one 1x32x32 REAL4 image
 
-image       REAL4 1024 DUP(1.0)         ; 1x32x32, uniform dummy input
+.data
+weightsFile BYTE "data\weights.bin", 0
+imagesFile  BYTE "data\test_images.bin", 0
+labelsFile  BYTE "data\test_labels.bin", 0
+blob        REAL4 51902 DUP(?)         ; whole weights+biases blob
+images      REAL4 NUM_IMAGES*1024 DUP(?) ; 10 images, 32x32 each, [0,1]
+labels      DWORD NUM_IMAGES DUP(?)    ; true digit of each image (int32)
+preds       DWORD NUM_IMAGES DUP(?)    ; predicted digit of each image
+bytesRead   DWORD ?
+
+imgIdx      DWORD ?                    ; which image is being processed
+curImg      DWORD ?                    ; address of images[imgIdx]
+numCorrect  DWORD 0
 
 c1out       REAL4 4704 DUP(?)           ; 6x28x28
 s2out       REAL4 1176 DUP(?)           ; 6x14x14
@@ -48,8 +63,6 @@ fc6out      REAL4   10 DUP(?)
 
 bestIdx     DWORD 0
 bestVal     REAL4 0.0
-
-loadOk      DWORD ?
 
 ; ---- RDTSC benchmarking: capture start/end around each stage, keep only
 ; the low 32 bits of the 64-bit delta (still a proper 64-bit subtract, so
@@ -65,6 +78,16 @@ cycleS4     DWORD ?
 cycleFC5    DWORD ?
 cycleFC6    DWORD ?
 
+msgLoadFail BYTE "Failed to load ", 0
+msgNewline  BYTE 0dh, 0ah, 0
+msgImg      BYTE "Image ", 0
+msgLabel    BYTE ": label=", 0
+msgPred     BYTE "  pred=", 0
+msgOK       BYTE "  OK", 0dh, 0ah, 0
+msgWrong    BYTE "  WRONG", 0dh, 0ah, 0
+msgAcc      BYTE "Correct: ", 0
+msgOf       BYTE " / 10", 0dh, 0ah, 0dh, 0ah, 0
+msgCycHdr   BYTE "Cycles per layer (last image):", 0dh, 0ah, 0
 msgC1       BYTE "C1  (conv 1->6)    : ", 0
 msgS2       BYTE "S2  (pool)         : ", 0
 msgC3       BYTE "C3  (conv 6->16)   : ", 0
@@ -73,24 +96,49 @@ msgFC5      BYTE "FC5 (gemv+relu)    : ", 0
 msgFC6      BYTE "FC6 (gemv)         : ", 0
 msgCycles   BYTE " cycles", 0dh, 0ah, 0
 
+layersName  BYTE "data\asm_layers.bin", 0
 outName     BYTE "data\pipeline_result.bin", 0
 benchName   BYTE "data\benchmark_result.bin", 0
+layersHandle DWORD ?
 outHandle   DWORD ?
 written     DWORD ?
 
 .code
 main PROC
-    ; ---- load the weights blob ----
-    INVOKE ReadFloatBuffer, ADDR weightsFile, ADDR blob, BLOB_BYTES, ADDR blobBytes
-    mov loadOk, eax
+    ; ---- load weights, test images and labels ----
+    INVOKE ReadFloatBuffer, ADDR weightsFile, ADDR blob, BLOB_BYTES, ADDR bytesRead
+    mov edx, OFFSET weightsFile
     cmp eax, 0
-    je  pipeline_abort
+    je  load_fail
+    INVOKE ReadFloatBuffer, ADDR imagesFile, ADDR images, \
+        NUM_IMAGES*IMG_BYTES, ADDR bytesRead
+    mov edx, OFFSET imagesFile
+    cmp eax, 0
+    je  load_fail
+    INVOKE ReadFloatBuffer, ADDR labelsFile, ADDR labels, \
+        NUM_IMAGES*4, ADDR bytesRead
+    mov edx, OFFSET labelsFile
+    cmp eax, 0
+    je  load_fail
+
+    INVOKE CreateFileA, ADDR layersName, GENERIC_WRITE, 0, NULL, \
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
+    mov layersHandle, eax
+
+    mov imgIdx, 0
+image_loop:
+    cmp imgIdx, NUM_IMAGES
+    jge image_done
+    mov eax, imgIdx
+    imul eax, IMG_BYTES
+    add eax, OFFSET images
+    mov curImg, eax                 ; curImg = &images[imgIdx]
 
     ; ---- C1: 1x32x32 -> 6x28x28 ----
     rdtsc
     mov startLo, eax
     mov startHi, edx
-    INVOKE Conv2DBiasRelu, ADDR image, 1, 32, 32, \
+    INVOKE Conv2DBiasRelu, curImg, 1, 32, 32, \
         OFFSET blob + C1W_OFS, OFFSET blob + C1B_OFS, 5, ADDR c1out, 6
     rdtsc
     sub eax, startLo
@@ -207,19 +255,67 @@ argmax_continue:
     jmp argmax_loop
 argmax_done:
     fstp bestVal
-    mov eax, ebx
-    mov bestIdx, eax
+    mov bestIdx, ebx
+    mov esi, imgIdx
+    mov preds[esi*4], ebx
 
-    ; ---- write results: bestIdx, bestVal, then all 10 raw scores ----
+    ; ---- dump this image's layer outputs (golden_i.bin order) ----
+    INVOKE WriteFile, layersHandle, ADDR c1out,  SIZEOF c1out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR s2out,  SIZEOF s2out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR c3out,  SIZEOF c3out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR s4out,  SIZEOF s4out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR fc5out, SIZEOF fc5out, ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
+
+    ; ---- print "Image i: label=L  pred=P  OK/WRONG" ----
+    mov edx, OFFSET msgImg
+    call WriteString
+    mov eax, imgIdx
+    call WriteDec
+    mov edx, OFFSET msgLabel
+    call WriteString
+    mov esi, imgIdx
+    mov eax, labels[esi*4]
+    call WriteDec
+    mov edx, OFFSET msgPred
+    call WriteString
+    mov eax, bestIdx
+    call WriteDec
+    mov eax, labels[esi*4]
+    cmp eax, bestIdx
+    jne print_wrong
+    inc numCorrect
+    mov edx, OFFSET msgOK
+    jmp print_verdict
+print_wrong:
+    mov edx, OFFSET msgWrong
+print_verdict:
+    call WriteString
+
+    inc imgIdx
+    jmp image_loop
+
+image_done:
+    INVOKE CloseHandle, layersHandle
+
+    mov edx, OFFSET msgAcc
+    call WriteString
+    mov eax, numCorrect
+    call WriteDec
+    mov edx, OFFSET msgOf
+    call WriteString
+
+    ; ---- write the 10 predicted classes ----
     INVOKE CreateFileA, ADDR outName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
     mov outHandle, eax
-    INVOKE WriteFile, outHandle, ADDR bestIdx, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR bestVal, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR preds, SIZEOF preds, ADDR written, NULL
     INVOKE CloseHandle, outHandle
 
     ; ---- print the per-layer cycle table (visible from a real terminal;
     ; see io_test.asm's notes on WriteConsoleA under redirection) ----
+    mov edx, OFFSET msgCycHdr
+    call WriteString
+
     mov edx, OFFSET msgC1
     call WriteString
     mov eax, cycleC1
@@ -272,8 +368,18 @@ argmax_done:
     INVOKE WriteFile, outHandle, ADDR cycleFC5, 4, ADDR written, NULL
     INVOKE WriteFile, outHandle, ADDR cycleFC6, 4, ADDR written, NULL
     INVOKE CloseHandle, outHandle
+    jmp pipeline_end
 
-pipeline_abort:
+load_fail:                          ; EDX = name of the file that failed
+    push edx
+    mov edx, OFFSET msgLoadFail
+    call WriteString
+    pop edx
+    call WriteString
+    mov edx, OFFSET msgNewline
+    call WriteString
+
+pipeline_end:
     exit
 main ENDP
 END main
