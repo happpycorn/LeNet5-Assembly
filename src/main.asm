@@ -1,6 +1,7 @@
 ; LeNet inference shared by the double-click demo and the GUI.
 ; The demo reads digit.bin. The GUI sends one 32x32 float frame at a time
 ; through stdin and receives the ten FC6 scores through stdout.
+; Benchmark workers also return six QPC durations after those scores.
 
 INCLUDE Irvine32.inc
 INCLUDE common.inc
@@ -9,6 +10,7 @@ main EQU start@0
 GetEnvironmentVariableA PROTO, lpName:PTR BYTE, lpBuffer:PTR BYTE, nSize:DWORD
 GetModuleFileNameW PROTO, hModule:DWORD, lpFilename:PTR WORD, nSize:DWORD
 SetCurrentDirectoryW PROTO, lpPathName:PTR WORD
+QueryPerformanceCounter PROTO, lpPerformanceCount:PTR QWORD
 SetRecognizerDirectory PROTO
 FinishDemo PROTO, exitStatus:DWORD
 RunWorker PROTO
@@ -30,6 +32,11 @@ IMG_BYTES EQU 1024*4
 .data
 workerEnv    BYTE "LENET_GUI_WORKER", 0
 workerMode   DWORD ?
+benchmarkEnv BYTE "LENET_BENCHMARK", 0
+benchmarkMode DWORD 0
+benchmarkStart QWORD ?
+benchmarkEnd QWORD ?
+layerTicks   DWORD 6 DUP(?)
 weightsFile  BYTE "..\data\weights.bin", 0
 digitFile    BYTE "digit.bin", 0
 directoryName BYTE "the demo directory", 0
@@ -58,6 +65,26 @@ fc5out       REAL4 120 DUP(?)
 fc6out       REAL4 10 DUP(?)
 
 .code
+BeginTiming MACRO
+    LOCAL skipTiming
+    cmp benchmarkMode, 0
+    je skipTiming
+    INVOKE QueryPerformanceCounter, ADDR benchmarkStart
+skipTiming:
+ENDM
+
+EndTiming MACRO layerIndex
+    LOCAL skipTiming
+    cmp benchmarkMode, 0
+    je skipTiming
+    INVOKE QueryPerformanceCounter, ADDR benchmarkEnd
+    ; Each layer takes less than 2^32 QPC ticks.
+    mov eax, DWORD PTR benchmarkEnd
+    sub eax, DWORD PTR benchmarkStart
+    mov layerTicks[layerIndex*4], eax
+skipTiming:
+ENDM
+
 main PROC
     LOCAL demoOutput:DWORD
     LOCAL winningDigit:DWORD
@@ -77,6 +104,8 @@ main PROC
 
     cmp workerMode, 0
     je run_demo
+    INVOKE GetEnvironmentVariableA, ADDR benchmarkEnv, NULL, 0
+    mov benchmarkMode, eax
     INVOKE RunWorker
     INVOKE ExitProcess, eax
 
@@ -241,6 +270,13 @@ read_frame:
     jz io_failed
     cmp written, SIZEOF fc6out
     jne io_failed
+    cmp benchmarkMode, 0
+    je next_frame
+    INVOKE WriteFile, outputHandle, ADDR layerTicks, SIZEOF layerTicks, ADDR written, NULL
+    test eax, eax
+    jz io_failed
+    cmp written, SIZEOF layerTicks
+    jne io_failed
     jmp next_frame
 
 input_end:
@@ -255,10 +291,13 @@ RunWorker ENDP
 
 RunInference PROC USES ebx esi edi, pImage:PTR REAL4
     ; ---- C1: 1x32x32 -> 6x28x28 ----
+    BeginTiming
     INVOKE Conv2DBiasRelu, pImage, 1, 32, 32, \
         OFFSET blob + C1W_OFS, OFFSET blob + C1B_OFS, 5, ADDR c1out, 6
+    EndTiming 0
 
     ; ---- S2: 6x28x28 -> 6x14x14 (pool each of the 6 channels) ----
+    BeginTiming
     mov edi, 0
 s2_loop:
     cmp edi, 6
@@ -277,12 +316,16 @@ s2_loop:
     inc edi
     jmp s2_loop
 s2_done:
+    EndTiming 1
 
     ; ---- C3: 6x14x14 -> 16x10x10 ----
+    BeginTiming
     INVOKE Conv2DBiasRelu, ADDR s2out, 6, 14, 14, \
         OFFSET blob + C3W_OFS, OFFSET blob + C3B_OFS, 5, ADDR c3out, 16
+    EndTiming 2
 
     ; ---- S4: 16x10x10 -> 16x5x5 ----
+    BeginTiming
     mov edi, 0
 s4_loop:
     cmp edi, 16
@@ -301,15 +344,20 @@ s4_loop:
     inc edi
     jmp s4_loop
 s4_done:
+    EndTiming 3
 
     ; ---- FC5: 400 -> 120, ReLU (s4out is already a flat 400-float vector) ----
+    BeginTiming
     INVOKE GemvForward, OFFSET blob + FC5W_OFS, ADDR s4out, \
         OFFSET blob + FC5B_OFS, ADDR fc5out, 400, 120
     INVOKE ReluInPlace, ADDR fc5out, 120
+    EndTiming 4
 
     ; ---- FC6: 120 -> 10, no ReLU (raw class scores) ----
+    BeginTiming
     INVOKE GemvForward, OFFSET blob + FC6W_OFS, ADDR fc5out, \
         OFFSET blob + FC6B_OFS, ADDR fc6out, 120, 10
+    EndTiming 5
 
     ; ---- argmax over fc6out[0..9] ----
     mov ebx, 0                       ; bestIdx
