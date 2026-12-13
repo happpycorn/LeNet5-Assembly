@@ -2,9 +2,12 @@
 ;   C1 (conv 1->6, 5x5) -> S2 (pool) -> C3 (conv 6->16, 5x5) -> S4 (pool)
 ;   -> FC5 (400->120, ReLU) -> FC6 (120->10) -> argmax
 ;
-; Loads the trained weights (data\weights.bin) and the 10 MNIST test images
-; + labels exported by export_bin.py, runs every image through the network,
-; and prints label vs. prediction for each one.
+; The default build verifies 10 labeled MNIST images. The demo build reads
+; a single digit.bin and prints its predicted digit. The presentation build
+; uses the same inference and keeps its console open for the result.
+; The GUI worker reads
+; 32x32 float frames from stdin and sends ten raw scores per frame to stdout.
+; All three use RunInference.
 ;
 ; Output files:
 ;   data\asm_layers.bin      every layer's output for every image, in the
@@ -25,6 +28,13 @@ INCLUDE common.inc
                          ; leaves the processor level too low for it
 
 main EQU start@0
+RunInference PROTO, pImage:PTR REAL4
+IFDEF PRESENTATION_MODE
+GetModuleFileNameW PROTO, hModule:DWORD, lpFilename:PTR WORD, nSize:DWORD
+SetCurrentDirectoryW PROTO, lpPathName:PTR WORD
+SetPresentationDirectory PROTO
+FinishPresentation PROTO, exitStatus:DWORD
+ENDIF
 
 ; ---- byte offsets of each layer's weights/bias inside the blob ----
 C1W_OFS  EQU 0
@@ -41,18 +51,42 @@ NUM_IMAGES EQU 10
 IMG_BYTES  EQU 1024*4   ; one 1x32x32 REAL4 image
 
 .data
+IFDEF GUI_MODE
+weightsFile BYTE "weights.bin", 0
+digitImage  REAL4 1024 DUP(?)
+inputHandle DWORD ?
+outputHandle DWORD ?
+frameBytes  DWORD ?
+ELSEIFDEF DEMO_MODE
+IFDEF PRESENTATION_MODE
+weightsFile BYTE "..\FinalProject\data\weights.bin", 0
+digitFile   BYTE "..\FinalProject\build\presentation\digit.bin", 0
+demoDirectoryName BYTE "the presentation directory", 0
+demoExePath WORD 1024 DUP(?)
+demoExitPrompt BYTE 0dh, 0ah, "Press Enter to close.", 0dh, 0ah
+demoPauseBuffer BYTE 32 DUP(?)
+ELSE
+weightsFile BYTE "weights.bin", 0
+digitFile   BYTE "digit.bin", 0
+ENDIF
+digitImage  REAL4 1024 DUP(?)
+demoResult  BYTE "Predicted digit: "
+demoDigit   BYTE "0", 0dh, 0ah
+DEMO_RESULT_BYTES EQU $ - demoResult
+ELSE
 weightsFile BYTE "data\weights.bin", 0
 imagesFile  BYTE "data\test_images.bin", 0
 labelsFile  BYTE "data\test_labels.bin", 0
-blob        REAL4 51902 DUP(?)         ; whole weights+biases blob
 images      REAL4 NUM_IMAGES*1024 DUP(?) ; 10 images, 32x32 each, [0,1]
 labels      DWORD NUM_IMAGES DUP(?)    ; true digit of each image (int32)
 preds       DWORD NUM_IMAGES DUP(?)    ; predicted digit of each image
-bytesRead   DWORD ?
 
 imgIdx      DWORD ?                    ; which image is being processed
-curImg      DWORD ?                    ; address of images[imgIdx]
 numCorrect  DWORD 0
+ENDIF
+blob        REAL4 51902 DUP(?)         ; whole weights+biases blob
+bytesRead   DWORD ?
+written     DWORD ?
 
 c1out       REAL4 4704 DUP(?)           ; 6x28x28
 s2out       REAL4 1176 DUP(?)           ; 6x14x14
@@ -80,6 +114,8 @@ cycleFC6    DWORD ?
 
 msgLoadFail BYTE "Failed to load ", 0
 msgNewline  BYTE 0dh, 0ah, 0
+IFNDEF GUI_MODE
+IFNDEF DEMO_MODE
 msgImg      BYTE "Image ", 0
 msgLabel    BYTE ": label=", 0
 msgPred     BYTE "  pred=", 0
@@ -101,15 +137,82 @@ outName     BYTE "data\pipeline_result.bin", 0
 benchName   BYTE "data\benchmark_result.bin", 0
 layersHandle DWORD ?
 outHandle   DWORD ?
-written     DWORD ?
+ENDIF
+ENDIF
 
 .code
 main PROC
-    ; ---- load weights, test images and labels ----
+IFDEF PRESENTATION_MODE
+    INVOKE SetPresentationDirectory
+    mov edx, OFFSET demoDirectoryName
+    test eax, eax
+    jz  load_fail
+ENDIF
     INVOKE ReadFloatBuffer, ADDR weightsFile, ADDR blob, BLOB_BYTES, ADDR bytesRead
     mov edx, OFFSET weightsFile
     cmp eax, 0
     je  load_fail
+IFDEF GUI_MODE
+    INVOKE GetStdHandle, STD_INPUT_HANDLE
+    mov inputHandle, eax
+    INVOKE GetStdHandle, STD_OUTPUT_HANDLE
+    mov outputHandle, eax
+next_frame:
+    mov frameBytes, 0
+read_frame:
+    mov edx, OFFSET digitImage
+    add edx, frameBytes
+    mov ecx, IMG_BYTES
+    sub ecx, frameBytes
+    INVOKE ReadFile, inputHandle, edx, ecx, ADDR bytesRead, NULL
+    cmp eax, 0
+    je  gui_input_end
+    mov eax, bytesRead
+    test eax, eax
+    jz  gui_input_end
+    add frameBytes, eax
+    cmp frameBytes, IMG_BYTES
+    jb  read_frame
+
+    INVOKE RunInference, ADDR digitImage
+    INVOKE WriteFile, outputHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
+    cmp eax, 0
+    je  gui_io_fail
+    cmp written, SIZEOF fc6out
+    jne gui_io_fail
+    jmp next_frame
+gui_input_end:
+    cmp frameBytes, 0
+    jne gui_io_fail
+    exit
+gui_io_fail:
+    INVOKE ExitProcess, 1
+ELSEIFDEF DEMO_MODE
+    INVOKE ReadFloatBuffer, ADDR digitFile, ADDR digitImage, IMG_BYTES, ADDR bytesRead
+    mov edx, OFFSET digitFile
+    cmp eax, 0
+    je  load_fail
+    INVOKE RunInference, ADDR digitImage
+
+    mov eax, bestIdx
+    add al, '0'
+    mov demoDigit, al
+    INVOKE GetStdHandle, STD_OUTPUT_HANDLE
+    INVOKE WriteFile, eax, ADDR demoResult, DEMO_RESULT_BYTES, ADDR written, NULL
+    cmp eax, 0
+    je  demo_output_fail
+IFDEF PRESENTATION_MODE
+    INVOKE FinishPresentation, 0
+ELSE
+    exit
+ENDIF
+demo_output_fail:
+IFDEF PRESENTATION_MODE
+    INVOKE FinishPresentation, 1
+ELSE
+    INVOKE ExitProcess, 1
+ENDIF
+ELSE
     INVOKE ReadFloatBuffer, ADDR imagesFile, ADDR images, \
         NUM_IMAGES*IMG_BYTES, ADDR bytesRead
     mov edx, OFFSET imagesFile
@@ -132,13 +235,181 @@ image_loop:
     mov eax, imgIdx
     imul eax, IMG_BYTES
     add eax, OFFSET images
-    mov curImg, eax                 ; curImg = &images[imgIdx]
+    INVOKE RunInference, eax
+    mov eax, bestIdx
+    mov esi, imgIdx
+    mov preds[esi*4], eax
 
+    ; ---- dump this image's layer outputs (golden_i.bin order) ----
+    INVOKE WriteFile, layersHandle, ADDR c1out,  SIZEOF c1out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR s2out,  SIZEOF s2out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR c3out,  SIZEOF c3out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR s4out,  SIZEOF s4out,  ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR fc5out, SIZEOF fc5out, ADDR written, NULL
+    INVOKE WriteFile, layersHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
+
+    ; ---- print "Image i: label=L  pred=P  OK/WRONG" ----
+    mov edx, OFFSET msgImg
+    call WriteString
+    mov eax, imgIdx
+    call WriteDec
+    mov edx, OFFSET msgLabel
+    call WriteString
+    mov esi, imgIdx
+    mov eax, labels[esi*4]
+    call WriteDec
+    mov edx, OFFSET msgPred
+    call WriteString
+    mov eax, bestIdx
+    call WriteDec
+    mov eax, labels[esi*4]
+    cmp eax, bestIdx
+    jne print_wrong
+    inc numCorrect
+    mov edx, OFFSET msgOK
+    jmp print_verdict
+print_wrong:
+    mov edx, OFFSET msgWrong
+print_verdict:
+    call WriteString
+
+    inc imgIdx
+    jmp image_loop
+
+image_done:
+    INVOKE CloseHandle, layersHandle
+
+    mov edx, OFFSET msgAcc
+    call WriteString
+    mov eax, numCorrect
+    call WriteDec
+    mov edx, OFFSET msgOf
+    call WriteString
+
+    ; ---- write the 10 predicted classes ----
+    INVOKE CreateFileA, ADDR outName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
+    mov outHandle, eax
+    INVOKE WriteFile, outHandle, ADDR preds, SIZEOF preds, ADDR written, NULL
+    INVOKE CloseHandle, outHandle
+
+    ; ---- print the per-layer cycle table (visible from a real terminal;
+    ; see io_test.asm's notes on WriteConsoleA under redirection) ----
+    mov edx, OFFSET msgCycHdr
+    call WriteString
+
+    mov edx, OFFSET msgC1
+    call WriteString
+    mov eax, cycleC1
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgS2
+    call WriteString
+    mov eax, cycleS2
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgC3
+    call WriteString
+    mov eax, cycleC3
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgS4
+    call WriteString
+    mov eax, cycleS4
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgFC5
+    call WriteString
+    mov eax, cycleFC5
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    mov edx, OFFSET msgFC6
+    call WriteString
+    mov eax, cycleFC6
+    call WriteDec
+    mov edx, OFFSET msgCycles
+    call WriteString
+
+    ; ---- also write the 6 cycle counts to a file for automated checking ----
+    INVOKE CreateFileA, ADDR benchName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
+    mov outHandle, eax
+    INVOKE WriteFile, outHandle, ADDR cycleC1, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleS2, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleC3, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleS4, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleFC5, 4, ADDR written, NULL
+    INVOKE WriteFile, outHandle, ADDR cycleFC6, 4, ADDR written, NULL
+    INVOKE CloseHandle, outHandle
+    exit
+ENDIF
+
+load_fail:                          ; EDX = name of the file that failed
+IFNDEF GUI_MODE
+    push edx
+    mov edx, OFFSET msgLoadFail
+    call WriteString
+    pop edx
+    call WriteString
+    mov edx, OFFSET msgNewline
+    call WriteString
+ENDIF
+
+IFDEF PRESENTATION_MODE
+    INVOKE FinishPresentation, 1
+ELSE
+    INVOKE ExitProcess, 1
+ENDIF
+main ENDP
+
+IFDEF PRESENTATION_MODE
+SetPresentationDirectory PROC
+    ; Resolve project files relative to the exe even when launched elsewhere.
+    INVOKE GetModuleFileNameW, NULL, ADDR demoExePath, LENGTHOF demoExePath
+    test eax, eax
+    jz  demo_directory_failed
+    cmp eax, LENGTHOF demoExePath
+    jae demo_directory_failed
+    mov ecx, eax
+find_directory_separator:
+    dec ecx
+    cmp demoExePath[ecx*2], '\'
+    je  change_to_exe_directory
+    test ecx, ecx
+    jnz find_directory_separator
+demo_directory_failed:
+    xor eax, eax
+    ret
+
+change_to_exe_directory:
+    mov demoExePath[ecx*2 + 2], 0
+    INVOKE SetCurrentDirectoryW, ADDR demoExePath
+    ret
+SetPresentationDirectory ENDP
+
+FinishPresentation PROC, exitStatus:DWORD
+    INVOKE GetStdHandle, STD_OUTPUT_HANDLE
+    INVOKE WriteFile, eax, ADDR demoExitPrompt, LENGTHOF demoExitPrompt, ADDR written, NULL
+    INVOKE GetStdHandle, STD_INPUT_HANDLE
+    INVOKE ReadFile, eax, ADDR demoPauseBuffer, SIZEOF demoPauseBuffer, ADDR bytesRead, NULL
+    INVOKE ExitProcess, exitStatus
+FinishPresentation ENDP
+ENDIF
+
+RunInference PROC USES ebx esi edi, pImage:PTR REAL4
     ; ---- C1: 1x32x32 -> 6x28x28 ----
     rdtsc
     mov startLo, eax
     mov startHi, edx
-    INVOKE Conv2DBiasRelu, curImg, 1, 32, 32, \
+    INVOKE Conv2DBiasRelu, pImage, 1, 32, 32, \
         OFFSET blob + C1W_OFS, OFFSET blob + C1B_OFS, 5, ADDR c1out, 6
     rdtsc
     sub eax, startLo
@@ -256,130 +527,7 @@ argmax_continue:
 argmax_done:
     fstp bestVal
     mov bestIdx, ebx
-    mov esi, imgIdx
-    mov preds[esi*4], ebx
+    ret
+RunInference ENDP
 
-    ; ---- dump this image's layer outputs (golden_i.bin order) ----
-    INVOKE WriteFile, layersHandle, ADDR c1out,  SIZEOF c1out,  ADDR written, NULL
-    INVOKE WriteFile, layersHandle, ADDR s2out,  SIZEOF s2out,  ADDR written, NULL
-    INVOKE WriteFile, layersHandle, ADDR c3out,  SIZEOF c3out,  ADDR written, NULL
-    INVOKE WriteFile, layersHandle, ADDR s4out,  SIZEOF s4out,  ADDR written, NULL
-    INVOKE WriteFile, layersHandle, ADDR fc5out, SIZEOF fc5out, ADDR written, NULL
-    INVOKE WriteFile, layersHandle, ADDR fc6out, SIZEOF fc6out, ADDR written, NULL
-
-    ; ---- print "Image i: label=L  pred=P  OK/WRONG" ----
-    mov edx, OFFSET msgImg
-    call WriteString
-    mov eax, imgIdx
-    call WriteDec
-    mov edx, OFFSET msgLabel
-    call WriteString
-    mov esi, imgIdx
-    mov eax, labels[esi*4]
-    call WriteDec
-    mov edx, OFFSET msgPred
-    call WriteString
-    mov eax, bestIdx
-    call WriteDec
-    mov eax, labels[esi*4]
-    cmp eax, bestIdx
-    jne print_wrong
-    inc numCorrect
-    mov edx, OFFSET msgOK
-    jmp print_verdict
-print_wrong:
-    mov edx, OFFSET msgWrong
-print_verdict:
-    call WriteString
-
-    inc imgIdx
-    jmp image_loop
-
-image_done:
-    INVOKE CloseHandle, layersHandle
-
-    mov edx, OFFSET msgAcc
-    call WriteString
-    mov eax, numCorrect
-    call WriteDec
-    mov edx, OFFSET msgOf
-    call WriteString
-
-    ; ---- write the 10 predicted classes ----
-    INVOKE CreateFileA, ADDR outName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
-    mov outHandle, eax
-    INVOKE WriteFile, outHandle, ADDR preds, SIZEOF preds, ADDR written, NULL
-    INVOKE CloseHandle, outHandle
-
-    ; ---- print the per-layer cycle table (visible from a real terminal;
-    ; see io_test.asm's notes on WriteConsoleA under redirection) ----
-    mov edx, OFFSET msgCycHdr
-    call WriteString
-
-    mov edx, OFFSET msgC1
-    call WriteString
-    mov eax, cycleC1
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    mov edx, OFFSET msgS2
-    call WriteString
-    mov eax, cycleS2
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    mov edx, OFFSET msgC3
-    call WriteString
-    mov eax, cycleC3
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    mov edx, OFFSET msgS4
-    call WriteString
-    mov eax, cycleS4
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    mov edx, OFFSET msgFC5
-    call WriteString
-    mov eax, cycleFC5
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    mov edx, OFFSET msgFC6
-    call WriteString
-    mov eax, cycleFC6
-    call WriteDec
-    mov edx, OFFSET msgCycles
-    call WriteString
-
-    ; ---- also write the 6 cycle counts to a file for automated checking ----
-    INVOKE CreateFileA, ADDR benchName, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL
-    mov outHandle, eax
-    INVOKE WriteFile, outHandle, ADDR cycleC1, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR cycleS2, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR cycleC3, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR cycleS4, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR cycleFC5, 4, ADDR written, NULL
-    INVOKE WriteFile, outHandle, ADDR cycleFC6, 4, ADDR written, NULL
-    INVOKE CloseHandle, outHandle
-    jmp pipeline_end
-
-load_fail:                          ; EDX = name of the file that failed
-    push edx
-    mov edx, OFFSET msgLoadFail
-    call WriteString
-    pop edx
-    call WriteString
-    mov edx, OFFSET msgNewline
-    call WriteString
-
-pipeline_end:
-    exit
-main ENDP
 END main

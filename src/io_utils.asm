@@ -14,6 +14,8 @@ ReadFloatBuffer PROC USES ebx esi edi,
     pActualBytes:PTR DWORD
 
     LOCAL fileHandle:DWORD
+    LOCAL extraByte:BYTE
+    LOCAL extraBytesRead:DWORD
 
     ; default: report 0 bytes read until we know otherwise
     mov     eax, pActualBytes
@@ -26,21 +28,27 @@ ReadFloatBuffer PROC USES ebx esi edi,
     mov     fileHandle, eax
 
     INVOKE  ReadFile, fileHandle, pBuffer, expectedBytes, pActualBytes, NULL
-    push    eax                     ; save ReadFile's BOOL result across CloseHandle
-    INVOKE  CloseHandle, fileHandle
-    pop     eax
     cmp     eax, 0
-    je      rfb_fail
+    je      rfb_close_fail
 
-    ; success only if we got exactly the number of bytes the caller expected
+    ; Reject short files and files with trailing bytes.
     mov     eax, pActualBytes
     mov     eax, [eax]
     cmp     eax, expectedBytes
-    jne     rfb_fail
+    jne     rfb_close_fail
 
+    INVOKE  ReadFile, fileHandle, ADDR extraByte, 1, ADDR extraBytesRead, NULL
+    cmp     eax, 0
+    je      rfb_close_fail
+    cmp     extraBytesRead, 0
+    jne     rfb_close_fail
+
+    INVOKE  CloseHandle, fileHandle
     mov     eax, 1
     ret
 
+rfb_close_fail:
+    INVOKE  CloseHandle, fileHandle
 rfb_fail:
     mov     eax, 0
     ret
