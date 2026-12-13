@@ -1,12 +1,8 @@
-; layer_conv.asm - 2D "valid" convolution + bias + ReLU, fused (Ch.3 of
-; FinalProject_Plan.md). Dense connections between input/output channels
-; (real LeNet-5's C3 uses a sparse connection table; we use full density,
-; a standard, well-documented simplification -- see FinalProject_Plan.md).
+; layer_conv.asm - fused 2D valid convolution, bias, and ReLU.
+; Every output channel uses all input channels.
 ;
-; Correctness first: loop counters live in LOCAL stack slots and every
-; address is recomputed from scratch each iteration (no running-pointer
-; cleverness yet). That's the thing to optimize later once this is proven
-; right -- see the plan's benchmark chapter.
+; Loop counters use stack slots. The code computes addresses from those
+; counters on each iteration.
 
 INCLUDE Irvine32.inc
 INCLUDE common.inc

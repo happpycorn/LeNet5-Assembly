@@ -372,16 +372,18 @@ internal sealed class InferenceWorker : IDisposable
 
     internal InferenceWorker(string directory)
     {
-        string workerPath = Path.Combine(directory, "lenet-worker.exe");
-        string weightsPath = Path.Combine(directory, "weights.bin");
+        string workerPath = Path.GetFullPath(Path.Combine(directory, "..", "Demo", "2-Recognize.exe"));
+        string weightsPath = Path.Combine(directory, "..", "data", "weights.bin");
         if (!File.Exists(workerPath) || !File.Exists(weightsPath))
-            throw new FileNotFoundException("請把 DigitPad.exe、lenet-worker.exe 和 weights.bin 放在同一個資料夾。");
+            throw new FileNotFoundException("請確認 Demo 裡有 2-Recognize.exe，並且 data 裡有 weights.bin。");
 
-        process = Process.Start(new ProcessStartInfo(workerPath)
+        var startInfo = new ProcessStartInfo(workerPath)
         {
             WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true
-        });
+        };
+        startInfo.EnvironmentVariables["LENET_GUI_WORKER"] = "1";
+        process = Process.Start(startInfo);
         input = process.StandardInput.BaseStream;
         output = process.StandardOutput.BaseStream;
     }

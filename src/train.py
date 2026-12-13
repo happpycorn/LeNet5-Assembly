@@ -2,7 +2,7 @@
 train.py - 訓練簡化版 LeNet-5（MNIST）並匯出組語推論引擎所需之二進制檔
 
 用法（於 FinalProject/ 目錄下執行）：
-    python train.py --epochs 12 --out-dir data
+    python src/train.py --epochs 12 --out-dir data
 
 產出檔案（寫入 FinalProject/data/）：
     - weights.bin              (207,608 bytes, 51,902 個 float32)

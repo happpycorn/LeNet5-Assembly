@@ -1,11 +1,3 @@
-[CmdletBinding()]
-param(
-    [switch]$ConvertOnly,
-    [string]$ImagePath,
-    [string]$InputDirectory,
-    [string]$OutputDirectory
-)
-
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
@@ -21,31 +13,17 @@ function Draw-Image($Canvas, $Image, $Destination, $Source, $Interpolation) {
     }
 }
 
-if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) {
-    $OutputDirectory = $PSScriptRoot
-} elseif (-not $ConvertOnly) {
-    throw '-OutputDirectory requires -ConvertOnly.'
-}
-
+$project = Split-Path -Parent $PSScriptRoot
+$inputDirectory = Join-Path $project 'Demo\input'
 $supportedExtensions = '.png', '.jpg', '.jpeg', '.bmp'
-if ($ImagePath) {
-    $image = Get-Item -LiteralPath $ImagePath
-    if ($image.PSIsContainer -or $image.Extension -notin $supportedExtensions) {
-        throw 'Choose a PNG, JPEG or BMP image.'
-    }
-} else {
-    if (-not $InputDirectory) {
-        $InputDirectory = Join-Path $PSScriptRoot 'input'
-    }
-    $images = @(Get-ChildItem -LiteralPath $InputDirectory -File |
-        Where-Object Extension -in $supportedExtensions)
-    if ($images.Count -ne 1) {
-        throw "Put exactly one PNG, JPEG or BMP image in '$InputDirectory'. Found $($images.Count)."
-    }
-    $image = $images[0]
+$images = @(Get-ChildItem -LiteralPath $inputDirectory -File |
+    Where-Object Extension -in $supportedExtensions)
+if ($images.Count -ne 1) {
+    throw "Put exactly one PNG, JPEG or BMP image in '$inputDirectory'. Found $($images.Count)."
 }
+$image = $images[0]
 
-Write-Host "1. Input image: $($image.Name)"
+Write-Host "Input image: $($image.Name)"
 $photo = [Drawing.Bitmap]::new($image.FullName)
 try {
     # Apply the camera's EXIF orientation before measuring the digit.
@@ -156,7 +134,7 @@ try {
     $reduced.Dispose()
 }
 
-$binPath = Join-Path $OutputDirectory 'digit.bin'
+$binPath = Join-Path $project 'Demo\digit.bin'
 try {
     # The binary is 1024 little-endian float32 pixels in row-major order.
     $pixels = [single[]]::new($modelSide * $modelSide)
@@ -168,28 +146,9 @@ try {
     $bytes = [byte[]]::new($pixels.Length * 4)
     [Buffer]::BlockCopy($pixels, 0, $bytes, 0, $bytes.Length)
 
-    $preview = [Drawing.Bitmap]::new(256, 256)
-    try {
-        $previewArea = [Drawing.Rectangle]::new(0, 0, 256, 256)
-        $modelArea = [Drawing.Rectangle]::new(0, 0, $modelSide, $modelSide)
-        Draw-Image $preview $normalized $previewArea $modelArea NearestNeighbor
-        $preview.Save((Join-Path $OutputDirectory 'digit.preview.png'), [Drawing.Imaging.ImageFormat]::Png)
-    } finally {
-        $preview.Dispose()
-    }
     [IO.File]::WriteAllBytes($binPath, $bytes)
 } finally {
     $normalized.Dispose()
 }
 
-Write-Host '2. Wrote digit.bin (4096 bytes) and digit.preview.png.'
-if ($ConvertOnly) { return }
-
-Write-Host '3. Running MASM inference:'
-Push-Location -LiteralPath $PSScriptRoot
-try {
-    & .\lenet.exe
-    if ($LASTEXITCODE -ne 0) { throw "lenet.exe exited with code $LASTEXITCODE." }
-} finally {
-    Pop-Location
-}
+Write-Host "Wrote Demo\digit.bin ($($bytes.Length) bytes)."

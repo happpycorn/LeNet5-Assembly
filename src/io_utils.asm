@@ -1,6 +1,4 @@
-; io_utils.asm - reusable file-loading PROC, assembled to its own .obj and
-; linked into whatever module needs it (main.asm, unit-test harnesses, ...).
-; No main here -- this module has no entry point, just PUBLIC procedures.
+; io_utils.asm - exact-size binary file loading for the inference engine.
 
 INCLUDE Irvine32.inc
 INCLUDE common.inc

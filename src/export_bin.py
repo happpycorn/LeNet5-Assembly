@@ -1,10 +1,7 @@
 """
 export_bin.py - LeNet-5 模型定義、二進制權重與 Golden Output 匯出工具
 
-所有二進制格式與記憶體排列皆嚴格對應：
-- FinalProject/TEAMMATE_HANDOFF.md
-- FinalProject/src/main.asm
-- FinalProject/src_c/lenet_bench.c
+權重格式與記憶體排列對應同一個資料夾的 main.asm。
 
 Byte Offsets in weights.bin (Little-Endian IEEE-754 float32, total 51,902 floats = 207,608 bytes):
     C1W_OFS  =      0  (6 x 1 x 5 x 5   =    150 floats =     600 bytes)

@@ -1,13 +1,6 @@
-; common.inc - shared STRUCT definitions and cross-module PROC prototypes.
+; common.inc - shared cross-module PROC prototypes.
 ; INCLUDEd by every .asm module so they agree on layouts/signatures without
 ; redeclaring them.
-
-Tensor STRUCT
-    rows    DWORD ?
-    cols    DWORD ?
-    chans   DWORD ?
-    dataPtr DWORD ?
-Tensor ENDS
 
 ; Reads exactly expectedBytes from pFileName into the buffer at pBuffer.
 ; Returns EAX = 1 on success (file opened AND byte count matched exactly),
@@ -59,11 +52,3 @@ Conv2DBiasRelu PROTO,
     kSize:DWORD,
     pOutput:PTR REAL4,
     outChannels:DWORD
-
-; Renders a rows x cols REAL4 grayscale image as ASCII art into pOutBuf
-; (must be sized rows*(cols+1)+1 bytes). Palette: @ # * . bright to dark.
-RenderAscii PROTO,
-    pImage:PTR REAL4,
-    rows:DWORD,
-    cols:DWORD,
-    pOutBuf:PTR BYTE
