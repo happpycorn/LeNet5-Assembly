@@ -29,4 +29,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\FinalProject\Benchmark
 
 這個腳本用 `fixtures/golden_*.bin` 檢查 `archive/asm_layers.bin`，也就是當時組語跑完 10 張圖留下的各層輸出。
 
-Canva 第 4 頁原有圖表包含 PyTorch 單執行緒的四組量測。這裡的 `archive` 收錄 Git 備份 `before-cleanup-2026-12-13` 中保有的舊輸出。原圖的四組原始量測條件仍待核對，三組重測則有獨立的 `benchmark_results.csv`。
+10 張圖的六層輸出都在容許誤差 `1e-4` 內。最大絕對誤差出現在 FC6，約為 `4.05e-6`。
+
+## 報告圖與重測紀錄
+
+[報告比較圖](../Presentation/lenet-correctness-and-performance.png)包含單執行緒 PyTorch，共四組。原圖的完整量測條件仍待核對。`archive` 收錄 Git 備份 `before-cleanup-2026-12-13` 中保有的舊輸出。[三組重測 CSV](benchmark_results.csv) 對應本頁的重跑流程，無法直接重建原圖。
