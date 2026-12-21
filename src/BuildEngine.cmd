@@ -2,7 +2,7 @@
 setlocal
 pushd "%~dp0" || exit /b 1
 
-set "TOOLS=..\..\windbg\tools"
+set "TOOLS=..\..\Tools\windbg\tools"
 set "OBJDIR=%TEMP%\lenet-objects-%RANDOM%-%RANDOM%"
 if not exist "..\Demo\input\" mkdir "..\Demo\input"
 if not exist "..\Demo\input\" goto failed
