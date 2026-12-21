@@ -7,7 +7,7 @@
 # Layer order in both: c1(4704) s2(1176) c3(1600) s4(400) fc5(120) fc6(10).
 # Passes when every element satisfies |asm - golden| <= Tol.
 #
-# Usage: powershell -File FinalProject\Benchmark\compare_golden.ps1
+# Usage: powershell -File Benchmark\compare_golden.ps1
 
 param([double]$Tol = 1e-4, [int]$NumImages = 10)
 

@@ -1,0 +1,3 @@
+*.bin binary
+Presentation/*.svg binary linguist-generated=true
+*.cmd text eol=crlf

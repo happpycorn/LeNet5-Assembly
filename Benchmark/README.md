@@ -11,10 +11,10 @@
 
 ## 重跑三組效能比較
 
-在儲存庫根目錄用 PowerShell 執行。需要 MinGW-w64 的 `i686-w64-mingw32-gcc`，可在 Windows 或 WSL 安裝。
+在儲存庫根目錄用 PowerShell 執行。先依[專案說明](../README.md)設定 MASM 工具組，另需 MinGW-w64 的 `i686-w64-mingw32-gcc`，可在 Windows 或 WSL 安裝。
 
 ```powershell
-.\FinalProject\Benchmark\ComparePerformance.ps1
+.\Benchmark\ComparePerformance.ps1
 ```
 
 三組使用同一份 [模型權重](../data/weights.bin) 和 [10 張測試影像](fixtures/test_images.bin)。每組預熱 3 輪，再量測 25 輪。各層取 250 筆的中位數。Windows `QueryPerformanceCounter` 只量測各層運算，腳本另行比對三組的 FC6 原始分數。需要儲存重跑結果時，以 `-CsvPath` 指定輸出路徑。
@@ -24,7 +24,7 @@
 ## 查看原有數值驗證
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\FinalProject\Benchmark\compare_golden.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Benchmark\compare_golden.ps1
 ```
 
 這個腳本用 `fixtures/golden_*.bin` 檢查 `archive/asm_layers.bin`，也就是當時組語跑完 10 張圖留下的各層輸出。
@@ -33,4 +33,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\FinalProject\Benchmark
 
 ## 報告圖與重測紀錄
 
-[報告比較圖](../Presentation/lenet-correctness-and-performance.png)包含單執行緒 PyTorch，共四組。原圖的完整量測條件仍待核對。`archive` 收錄 Git 備份 `before-cleanup-2026-12-13` 中保有的舊輸出。[三組重測 CSV](benchmark_results.csv) 對應本頁的重跑流程，無法直接重建原圖。
+[報告比較圖](../Presentation/lenet-correctness-and-performance.png)包含單執行緒 PyTorch，共四組。原圖的完整量測條件仍待核對。`archive` 保留 2026-12-13 整理前的輸出。[三組重測 CSV](benchmark_results.csv) 對應本頁的重跑流程，無法直接重建原圖。

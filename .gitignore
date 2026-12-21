@@ -1,0 +1,23 @@
+# External MASM/Irvine32 installation and local builds
+/tools/
+*.obj
+*.pdb
+*.ilk
+*.lst
+/Demo/2-Recognize.exe
+/GUI/DigitPad.exe
+
+# Private demo inputs, presentation links and run outputs
+/Demo/input/
+/Demo/digit.bin
+/Presentation/Canva.url
+/Presentation/DemoRun/
+
+# Python environment, cache and local datasets
+.venv/
+__pycache__/
+*.pyc
+**/MNIST/
+.vs/
+Thumbs.db
+.DS_Store
